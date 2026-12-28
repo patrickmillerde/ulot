@@ -16,6 +16,12 @@ Song, Filmclips und große Rechendaten. `host2/material.txt` nennt jede Datei.
 host2/material.sh pruefen
 ```
 
+Das Paket liegt vorübergehend online (8,2 GB, entpackt 13 GB). Die Adresse bekommst du vom Auftraggeber:
+
+```bash
+host2/material.sh holen https://…
+```
+
 Auf dem Rechner, der schon alles hat, packt `host2/material.sh packen ziel.tar` das Material ein. Auf dem anderen Rechner im Hauptordner mit `tar xf ziel.tar` auspacken. Der Song muss als `Mandy & Charly Mastered.wav` im Hauptordner liegen.
 
 Ohne dieses Paket entstehen die Daten so:
