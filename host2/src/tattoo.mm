@@ -1,0 +1,53 @@
+// Tätowierungen: Vorlagen aus gemeinfreien Stichen (tools/flash.py -> data/flash), dazu Schrift und Dornen, über die Haltung auf die Haut gelegt.
+#import <Foundation/Foundation.h>
+#import <CoreGraphics/CoreGraphics.h>
+#import <CoreText/CoreText.h>
+#import <ImageIO/ImageIO.h>
+#include "common.h"
+struct Sheet{int w,h;float x0,y0;std::vector<uint8_t> px;CGContextRef c;static constexpr float Q=6;float LW=1.9f; // Bildpunkte je mm, Strichstärke
+  Sheet(float X0,float X1,float Y0,float Y1){x0=X0;y0=Y0;w=(X1-X0)*Q;h=(Y1-Y0)*Q;px.assign((size_t)w*h,0);CGColorSpaceRef g=CGColorSpaceCreateDeviceGray();c=CGBitmapContextCreate(px.data(),w,h,8,w,g,kCGImageAlphaNone);CGColorSpaceRelease(g);CGContextScaleCTM(c,Q,Q);CGContextTranslateCTM(c,-X0,-Y0);CGContextSetLineCap(c,kCGLineCapRound);CGContextSetLineJoin(c,kCGLineJoinRound);CGContextSetGrayStrokeColor(c,1,1);CGContextSetGrayFillColor(c,1,1);}
+  float at(float x,float y)const{float a=(x-x0)*Q-.5f,b=h-1-((y-y0)*Q-.5f);if(a<1||b<1||a>w-3||b>h-3)return 0;int i=a,j=b;a-=i;b-=j;const uint8_t*p=&px[(size_t)j*w+i];return (mixf(mixf(p[0],p[1],a),mixf(p[w],p[w+1],a),b))/255.f;}
+  void at0(float x,float y,float s=1,float r=0){CGContextSaveGState(c);CGContextTranslateCTM(c,x,y);CGContextRotateCTM(c,r);CGContextScaleCTM(c,s,s);} void pop(){CGContextRestoreGState(c);}
+  void line(std::vector<f2> p,float w_,bool close=false){CGContextSetLineWidth(c,w_*LW);CGContextMoveToPoint(c,p[0].x,p[0].y);for(size_t i=1;i<p.size();i++)CGContextAddLineToPoint(c,p[i].x,p[i].y);if(close)CGContextClosePath(c);CGContextStrokePath(c);}
+  void poly(std::vector<f2> p,float g=1){CGContextSetGrayFillColor(c,g,1);CGContextMoveToPoint(c,p[0].x,p[0].y);for(size_t i=1;i<p.size();i++)CGContextAddLineToPoint(c,p[i].x,p[i].y);CGContextClosePath(c);CGContextFillPath(c);CGContextSetGrayFillColor(c,1,1);}
+  void dot(float x,float y,float r,float g=1){CGContextSetGrayFillColor(c,g,1);CGContextFillEllipseInRect(c,CGRectMake(x-r,y-r,2*r,2*r));CGContextSetGrayFillColor(c,1,1);}
+  void ring(float x,float y,float r,float w_){CGContextSetLineWidth(c,w_*LW);CGContextStrokeEllipseInRect(c,CGRectMake(x-r,y-r,2*r,2*r));}
+  // Vorlage (weiß = Farbe): Mitte x,y, Höhe in mm, Drehung, Stärke
+  void bild(const char*n,float x,float y,float hoch,float rot=0,float stark=1,bool spiegel=false,CGRect teil=CGRectNull){NSString*f=[NSString stringWithFormat:@"data/flash/%s.png",n];CGImageSourceRef q=CGImageSourceCreateWithURL((__bridge CFURLRef)[NSURL fileURLWithPath:f],NULL);CGImageRef im=q?CGImageSourceCreateImageAtIndex(q,0,NULL):NULL;if(!im){fprintf(stderr,"Vorlage fehlt: %s\n",n);return;}if(!CGRectIsNull(teil)){size_t W=CGImageGetWidth(im),H=CGImageGetHeight(im);CGImageRef k=CGImageCreateWithImageInRect(im,CGRectMake(teil.origin.x*W,teil.origin.y*H,teil.size.width*W,teil.size.height*H));CGImageRelease(im);im=k;}
+    float br=hoch*CGImageGetWidth(im)/CGImageGetHeight(im);CGContextSaveGState(c);CGContextTranslateCTM(c,x,y);CGContextRotateCTM(c,rot);if(spiegel)CGContextScaleCTM(c,-1,1);CGContextSetBlendMode(c,kCGBlendModeScreen);CGContextSetAlpha(c,stark);CGContextSetInterpolationQuality(c,kCGInterpolationHigh);CGContextDrawImage(c,CGRectMake(-br/2,-hoch/2,br,hoch),im);CGContextRestoreGState(c);CGImageRelease(im);CFRelease(q);}
+  void satz(std::initializer_list<const char*> z,float x,float y,float gr,float rot=0,const char*font="Arial-BoldMT"){CGContextSaveGState(c);CGContextTranslateCTM(c,x,y);CGContextRotateCTM(c,rot);float yy=0;for(auto l:z){text(l,font,gr,0,yy,0,0,true,gr*.045f);yy-=gr*1.28f;}CGContextRestoreGState(c);}
+  // Schrift: outline>0 = nur Umriss
+  float text(const char*s,const char*font,float size,float x,float y,float outline,float bow=0,bool mid=true,float track=0){CTFontRef f=CTFontCreateWithName((__bridge CFStringRef)[NSString stringWithUTF8String:font],size,NULL);NSString*t=[NSString stringWithUTF8String:s];float W=0;std::vector<float> adv;std::vector<CGGlyph> gl;for(NSUInteger i=0;i<t.length;i++){UniChar u=[t characterAtIndex:i];CGGlyph g=0;CTFontGetGlyphsForCharacters(f,&u,&g,1);CGSize a;CTFontGetAdvancesForGlyphs(f,kCTFontOrientationHorizontal,&g,&a,1);gl.push_back(g);adv.push_back(a.width+track);W+=a.width+track;}
+    float cx=mid?-W/2:0;for(size_t i=0;i<gl.size();i++){float m=cx+adv[i]/2;CGContextSaveGState(c);CGContextTranslateCTM(c,x+m,y+bow*(1-4*m*m/(W*W+1e-3f)));CGContextRotateCTM(c,atanf(-8*bow*m/(W*W+1e-3f)));CGContextTranslateCTM(c,-adv[i]/2,0);if(CGPathRef p=CTFontCreatePathForGlyph(f,gl[i],NULL)){CGContextAddPath(c,p);if(outline>0){CGContextSetLineWidth(c,outline*LW);CGContextStrokePath(c);}else CGContextFillPath(c);CGPathRelease(p);}CGContextRestoreGState(c);cx+=adv[i];}CFRelease(f);return W;}
+};
+static f2 F2(float x,float y){return simd_make_float2(x,y);}
+static std::vector<f2> bez(std::initializer_list<f2> k,int n=14){std::vector<f2> p(k),o;for(size_t i=0;i+3<p.size();i+=3)for(int j=0;j<=n;j++){float t=j/(float)n,u=1-t;o.push_back(p[i]*(u*u*u)+p[i+1]*(3*u*u*t)+p[i+2]*(3*u*t*t)+p[i+3]*(t*t*t));}return o;}
+static bool inside(const std::vector<f2>&p,f2 q){bool in=false;for(size_t i=0,j=p.size()-1;i<p.size();j=i++)if((p[i].y>q.y)!=(p[j].y>q.y)&&q.x<(p[j].x-p[i].x)*(q.y-p[i].y)/(p[j].y-p[i].y)+p[i].x)in=!in;return in;}
+static void dornen(Sheet&S,std::vector<f2> p,float gr,uint32_t sd){Rng r(sd);S.line(p,.55f);for(size_t i=1;i+1<p.size();i++){f2 d=simd_normalize(p[i+1]-p[i-1]),n=F2(-d.y,d.x);float g=gr*r.r(.75f,1.25f);for(int e=-1;e<=1;e+=2){f2 q=p[i]+n*(e*g)+d*(g*r.r(-.5f,.5f));S.poly(bez({p[i]-d*g*.42f,p[i]-d*g*.10f+n*(e*g*.25f),p[i]+n*(e*g*.4f),q,p[i]+n*(e*g*.4f)+d*g*.12f,p[i]+d*g*.12f+n*(e*g*.25f),p[i]+d*g*.42f},6),1);}}}
+static void hals(Sheet&S){for(int k=0;k<9;k++){float y=k*7.2f,w=(k%3==0?6.5f:k%3==1?4.2f:2.8f)*(1-k*.045f);S.line({F2(0,y),F2(0,y+7.2f)},.42f);S.line({F2(-w,y+3),F2(w,y+3)},.42f);for(int e=-1;e<=1;e+=2){S.line({F2(e*w,y+1.4f),F2(e*w,y+4.6f)},.42f);if(k%3==0){S.line(bez({F2(e*1.f,y+3),F2(e*3.f,y+7),F2(e*6.f,y+7),F2(e*5.f,y+4.6f)}),.36f);S.dot(e*(w+1.8f),y+3,.6f);}}}S.line(bez({F2(-11,5),F2(-9,-5),F2(-3,-6),F2(0,-10),F2(3,-6),F2(9,-5),F2(11,5)}),.5f);for(int e=-1;e<=1;e+=2)S.poly({F2(e*11,4),F2(e*12.6f,9),F2(e*9.4f,6)},1);S.poly({F2(-1.4f,-9),F2(1.4f,-9),F2(0,-17)},1);}
+static void web(Sheet&S,float R,int n){for(int k=0;k<n;k++){float a=6.2832f*k/n+.1f;S.line({F2(0,0),F2(cosf(a),sinf(a))*R},.42f);for(int j=1;j<6;j++){float b=6.2832f*(k+1)/n+.1f,q=R*j/6.f;f2 A=F2(cosf(a),sinf(a))*q,B=F2(cosf(b),sinf(b))*q,M=(A+B)*.5f*.80f;S.line(bez({A,(A+M*2)/3,(B+M*2)/3,B},8),.36f);}}}
+Img makeInk(const Body&B,const Audio&A,int N){ // liefert Dichte der Farbe im UV-Raum der Haut
+  @autoreleasepool{
+  Sheet T(-260,260,900,1640);const float CH=1398; // Oberkörper: x quer, y Höhe über dem Boden in der Ruhelage
+  T.at0(0,1492);hals(T);T.pop();
+  T.bild("filigran",-86,CH+4,124,.05f,1);T.bild("ranke_a",-120,1474,84,.95f,.9f);
+  T.satz({"LEFTOVER"},82,CH+34,27.5f,-.075f,"Arial-Black");
+  T.satz({"nobody asked me","to stay so i did"},96,CH+12,7.6f,-.05f);T.satz({"it was fun","until it","wasn't"},4,CH+8,7.6f,.03f);T.satz({"i'm fine","is just something","i say"},112,CH-40,7.6f,.02f);T.satz({"everyone i love","is still awake"},62,1318,7.6f,.01f);T.satz({"sorry about last night","and the one before"},92,1276,7.2f,.02f);T.satz({"please leave","before i feel","something"},-104,1158,7.4f,-.03f);
+  T.bild("blume",-146,1316,56,.06f,1);T.bild("kopf",-112,1236,82,.05f,1);T.bild("gorgo",-30,1306,78,-.04f,1);
+  T.bild("wappen",10,1194,166,0,1);T.bild("ranke_b",136,1190,150,.03f,1,true);T.bild("rose",-98,1106,84,.35f,1);
+  T.satz({"never again"},74,1080,17,-.07f,"Arial-Black");
+  // Arme: x entlang (mm ab Gelenk), y um den Arm herum (0 = zur Kamera), Motive stehen aufrecht, wenn der Arm hängt
+  std::vector<Sheet*> L;for(int k=0;k<4;k++)L.push_back(new Sheet(-20,330,-150,150));const float AUF=1.5708f;
+  {Sheet&S=*L[0];S.at0(30,14,1.1f);web(S,40,11);S.pop();S.bild("herkules",128,-4,104,AUF,1);dornen(S,bez({F2(196,-70),F2(214,-40),F2(192,-8),F2(210,24),F2(222,44),F2(204,66),F2(214,92)},3),11,5);S.satz({"back by six"},236,-20,9.f,AUF);}
+  {Sheet&S=*L[1];S.bild("daemonen",98,2,138,AUF,1);S.satz({"it was nobody's","idea to stop"},196,4,8.4f,AUF);S.bild("rose",128,86,80,AUF+.2f,.9f);dornen(S,bez({F2(224,-60),F2(230,-30),F2(218,0),F2(228,30),F2(232,50),F2(222,70),F2(228,90)},3),6,9);}
+  {Sheet&S=*L[2];S.bild("blick",104,0,104,AUF,1);dornen(S,bez({F2(190,-80),F2(205,-40),F2(186,-10),F2(204,20),F2(216,44),F2(198,66),F2(206,92)},3),12,11);S.satz({"do not","resuscitate","before noon"},44,6,9.f,AUF);}
+  {Sheet&S=*L[3];S.bild("paar",92,0,142,AUF,1);S.satz({"don't","call mum"},196,0,11.f,AUF);S.bild("ranke_b",100,84,150,AUF,.9f,true);}
+  Img o;o.w=o.h=N;o.px.assign((size_t)N*N,0);const f3 ja[4]={B.joint[J_UAL],B.joint[J_LAL],B.joint[J_UAR],B.joint[J_LAR]},jb[4]={B.joint[J_LAL],B.joint[J_WRL],B.joint[J_LAR],B.joint[J_WRR]};
+  size_t tn=B.i.size()/3;pfor(200,[&](size_t ch){for(size_t t=tn*ch/200;t<tn*(ch+1)/200;t++){uint32_t i=B.i[t*3],j=B.i[t*3+1],k=B.i[t*3+2];f3 p0=B.p[i];if(p0.y<.88f)continue;f2 a=B.uv[i]*(float)N,b=B.uv[j]*(float)N,c=B.uv[k]*(float)N;a.y=N-a.y;b.y=N-b.y;c.y=N-c.y;float de=(b.x-a.x)*(c.y-a.y)-(b.y-a.y)*(c.x-a.x);if(fabsf(de)<1e-6f)continue;int X0=std::max(0.f,std::min({a.x,b.x,c.x})-1),X1=std::min(N-1.f,std::max({a.x,b.x,c.x})+1),Y0=std::max(0.f,std::min({a.y,b.y,c.y})-1),Y1=std::min(N-1.f,std::max({a.y,b.y,c.y})+1);if(X1-X0>N/8)continue;
+      for(int y=Y0;y<=Y1;y++)for(int x=X0;x<=X1;x++){float px=x+.5f-a.x,py=y+.5f-a.y,u=(px*(c.y-a.y)-py*(c.x-a.x))/de,v=(py*(b.x-a.x)-px*(b.y-a.y))/de;const float E=-.6f/std::max(1.f,sqrtf(fabsf(de)));if(u<E||v<E||u+v>1-E)continue;f3 p=B.p[i]*(1-u-v)+B.p[j]*u+B.p[k]*v,n=B.n[i]*(1-u-v)+B.n[j]*u+B.n[k]*v,q=B.rest[i]*(1-u-v)+B.rest[j]*u+B.rest[k]*v;
+          int best=-1;float bd=.075f,bu=0;for(int s=0;s<4;s++){f3 d=jb[s]-ja[s];float w=simd_dot(p-ja[s],d)/simd_dot(d,d);if(w<(s%2?-.02f:.10f)||w>1.06f)continue;float r=simd_length(p-ja[s]-d*w);if(r<bd){bd=r;best=s;bu=w;}}
+          f3 wq=q*620.f;float wx=(vnoise(wq)-.5f)*.55f,wy=(vnoise(wq+31.f)-.5f)*.55f;float d=0;
+          if(best>=0){f3 ax=jb[best]-ja[best];float Ln=simd_length(ax);ax/=Ln;f3 up=simd_normalize(V(0,0,1)-ax*ax.z),sd=simd_cross(up,ax);f3 r=p-ja[best]-ax*(bu*Ln);float th=atan2f(simd_dot(r,sd),simd_dot(r,up));d=L[best]->at(bu*Ln*1000+wx,th*(best%2?36.f:43.f)+wy);}
+          else if(n.z>-.15f&&fabsf(q.x)<.25f){d=T.at(q.x*1000+wx,q.z*1000+wy);}
+          if(d<=0)continue;float ink=.70f+.30f*vnoise(q*240.f)-.22f*sstep(.62f,.85f,vnoise(q*95.f+7.f));o.px[(size_t)y*N+x]=std::max((int)o.px[(size_t)y*N+x],(int)(255*sat(d*1.15f*ink)));}}});
+  for(auto s:L)delete s;return o;}}

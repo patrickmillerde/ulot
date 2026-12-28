@@ -1,0 +1,153 @@
+// Nacharbeit am Bett, nach dem Laden von bett.bin: Decke, Laken und Kissen werden mit feinerem Stoff neu gelegt (dünn, wenig Biegesteife, echte Bettkante).
+// Der Körper und die Simulationsdaten bleiben. Ergebnis je Stoff in data/bettform/ (Raster, 12 Bytes je Punkt); fehlt eine Datei, wird sie gerechnet (je unter einer Minute).
+// BETTNEU=decke|laken|kissen rechnet ein Stück neu.
+#include "common.h"
+#include <sys/stat.h>
+#include <array>
+#include <chrono>
+#include <cstring>
+namespace{
+// ---- Stoff als Raster: Längen halten (Gauß-Seidel, zweifarbig), Biegung über weite Nachbarn, viele kleine Schritte ----
+struct Stoff{int nx=0,ny=0;float sp=.006f;std::vector<f3> x,v,p;std::vector<uint8_t> fest;float grav=9.81f,damp=.4f,bieg=.02f,knick=.03f,scher=.25f,dick=.007f,reib=.5f,selbstReib=.35f;bool selbst=true;
+  std::vector<int> nb;std::vector<uint8_t> nn;std::vector<std::pair<int,int>> naht; // zusammengenähte Punkte
+  void init(int a,int b,float s,const std::function<f3(int,int)>&f){nx=a;ny=b;sp=s;x.resize((size_t)nx*ny);for(int j=0;j<ny;j++)for(int i=0;i<nx;i++)x[(size_t)j*nx+i]=f(i,j);v.assign(x.size(),V(0,0,0));p=x;fest.assign(x.size(),0);}
+  void paar(int dx,int dy,float k,bool nurDruck){const float r=sp*sqrtf(dx*dx+dy*dy);for(int c=0;c<2;c++){const int S=48;pfor(S,[&](size_t t){int y0=(ny-abs(dy))*(int)t/S,y1=(ny-abs(dy))*((int)t+1)/S;for(int yy=y0;yy<y1;yy++){int y=yy+(dy<0?-dy:0);if(!dx&&((y/dy)&1)!=c)continue;for(int X=0;X+dx<nx;X++){if(dx&&((X/dx)&1)!=c)continue;size_t a=(size_t)y*nx+X,b=(size_t)(y+dy)*nx+X+dx;f3 d=x[b]-x[a];float l=simd_length(d);if(l<1e-7f||(nurDruck&&l>=r))continue;float wa=fest[a]?0:1,wb=fest[b]?0:1;if(wa+wb==0)continue;f3 g=d*((l-r)/l*k/(wa+wb));x[a]+=g*wa;x[b]-=g*wb;}}});}}
+  // Nachbarn für die Berührung mit sich selbst
+  void nachbarn(){const float R=dick+.0045f;f3 lo=x[0],hi=x[0];for(auto&q:x){lo=simd_min(lo,q);hi=simd_max(hi,q);}int gx=(hi.x-lo.x)/R+2,gy=(hi.y-lo.y)/R+2,gz=(hi.z-lo.z)/R+2;size_t N=x.size();static std::vector<int> kopf,ord,zel;kopf.assign((size_t)gx*gy*gz+1,0);ord.resize(N);zel.resize(N);pfor(64,[&](size_t c){for(size_t i=N*c/64;i<N*(c+1)/64;i++){f3 q=(x[i]-lo)/R;zel[i]=((int)q.z*gy+(int)q.y)*gx+(int)q.x;}});for(int z:zel)kopf[z+1]++;for(size_t k=1;k<kopf.size();k++)kopf[k]+=kopf[k-1];{std::vector<int> w(kopf.begin(),kopf.end()-1);for(size_t i=0;i<N;i++)ord[w[zel[i]]++]=i;}
+    nb.resize(N*16);nn.assign(N,0);pfor(64,[&](size_t c){for(size_t i=N*c/64;i<N*(c+1)/64;i++){int X=i%nx,Y=i/nx;f3 q=(x[i]-lo)/R;int cx=q.x,cy=q.y,cz=q.z;int m=0;for(int dz=-1;dz<=1;dz++)for(int dy=-1;dy<=1;dy++)for(int dx=-1;dx<=1;dx++){int a=cx+dx,b=cy+dy,e=cz+dz;if(a<0||b<0||e<0||a>=gx||b>=gy||e>=gz)continue;int z=(e*gy+b)*gx+a;for(int k=kopf[z];k<kopf[z+1]&&m<16;k++){int j=ord[k];if(abs(j%nx-X)<=2&&abs(j/nx-Y)<=2)continue;if(simd_length_squared(x[j]-x[i])<R*R)nb[i*16+m++]=j;}}nn[i]=m;}});}
+  template<class K> void bild(int sub,const K&stoss,float dt=1/60.f){size_t N=x.size();float h=dt/sub,da=expf(-damp*h);static std::vector<f3> q;for(int s=0;s<sub;s++){pfor(64,[&](size_t c){for(size_t i=N*c/64;i<N*(c+1)/64;i++){p[i]=x[i];if(fest[i])continue;v[i].z-=grav*h;v[i]*=da;float l=simd_length(v[i]);if(l>1.6f)v[i]*=1.6f/l;x[i]+=v[i]*h;}});
+      paar(1,0,1,false);paar(0,1,1,false);paar(1,1,scher,false);paar(1,-1,scher,false);paar(2,0,bieg,false);paar(0,2,bieg,false);if(knick>0){paar(4,0,knick,true);paar(0,4,knick,true);paar(7,0,knick*.5f,true);paar(0,7,knick*.5f,true);}paar(1,0,1,false);paar(0,1,1,false);for(auto[a,b]:naht)x[a]=x[b]=(x[a]+x[b])*.5f;
+      if(selbst){if(s%6==0)nachbarn();q=x;pfor(64,[&](size_t c){for(size_t i=N*c/64;i<N*(c+1)/64;i++){if(!nn[i]||fest[i])continue;f3 z=V(0,0,0);float w=0;for(int k=0;k<nn[i];k++){int j=nb[i*16+k];f3 d=q[i]-q[j];float l=simd_length(d);if(l<dick&&l>1e-6f){f3 n=d/l;z+=n*((dick-l)*.5f);f3 t=(q[i]-p[i])-(q[j]-p[j]);t-=n*simd_dot(t,n);z-=t*(.5f*selbstReib);w+=1;}}if(w>0)x[i]=q[i]+z*(1.3f/std::max(w,1.3f));}});}
+      pfor(64,[&](size_t c){for(size_t i=N*c/64;i<N*(c+1)/64;i++){if(fest[i]){v[i]=V(0,0,0);continue;}stoss(x[i],p[i],(int)i);v[i]=(x[i]-p[i])/h;}});}}
+};
+// Reibung nach dem Herausdrücken um s entlang n
+inline void haft(f3&q,f3 alt,f3 n,float s,float mu){f3 t=q-alt;t-=n*simd_dot(t,n);float l=simd_length(t);if(l>1e-9f)q-=t*std::min(1.f,mu*s/l);}
+// ---- Matratze: Kante 5 cm rund, Umriss 1 bis 2 cm wellig (verfall.mm baut den Drell nach derselben Form) ----
+}
+float bettRand(int seite,float s){return .011f*(2*vnoise(V(s*2.6f,seite*7.f+.5f,1.3f))-1)+.005f*(2*vnoise(V(s*7.5f,seite*5.f+.5f,4.1f))-1);} // Seite 0 +x, 1 +y, 2 −x, 3 −y: so weit steht die Kante vor
+namespace{
+constexpr float MR=.050f,EC=.10f,MX=.905f,MY0=-.108f,MY1=2.048f;
+// Abstand zur Matratze (Quader mit runden Kanten, unten offen) und Richtung nach außen
+float buckel(float x,float y){return .010f*(vnoise(V(x*6.5f,y*6.5f,3.1f))-.5f)+.006f*(vnoise(V(x*14,y*14,8.2f))-.5f);} // durchgelegen, darunter zerknülltes Laken
+float matratze(f3 q,float auf,f3&n){const float cy=(MY0+MY1)*.5f,hy=(MY1-MY0)*.5f;float ex=bettRand(q.x>0?0:2,q.y),ey=bettRand(q.y>cy?1:3,q.x);float X=fabsf(q.x)-(MX+ex-EC),Y=fabsf(q.y-cy)-(hy+ey-EC);float sx=q.x>0?1:-1,sy=q.y>cy?1:-1;f2 o=simd_make_float2(std::max(X,0.f),std::max(Y,0.f));float lo=simd_length(o);float dq=lo+std::min(std::max(X,Y),0.f)-EC; // Umriss
+  f3 nq=lo>1e-6f?V(o.x/lo*sx,o.y/lo*sy,0):X>Y?V(sx,0,0):V(0,sy,0);float a=dq+MR,b=q.z-auf+MR;f2 m=simd_make_float2(std::max(a,0.f),std::max(b,0.f));float lm=simd_length(m);if(lm>1e-6f){n=nq*(m.x/lm)+V(0,0,m.y/lm);return lm-MR;}if(a>b){n=nq;return a-MR;}n=V(0,0,1);return b-MR;}
+struct Feld2{int nx,ny;float h;f2 lo;std::vector<float> d;void init(float x0,float y0,float x1,float y1,float s,float w){lo=simd_make_float2(x0,y0);h=s;nx=(x1-x0)/s+1;ny=(y1-y0)/s+1;d.assign((size_t)nx*ny,w);}
+  float at(float x,float y)const{float u=std::clamp((x-lo.x)/h,0.f,nx-1.01f),w=std::clamp((y-lo.y)/h,0.f,ny-1.01f);int a=u,b=w;u-=a;w-=b;const float*q=&d[(size_t)b*nx+a];return (q[0]*(1-u)+q[1]*u)*(1-w)+(q[nx]*(1-u)+q[nx+1]*u)*w;}
+  void punkte(const std::vector<f3>&P,bool max,int r=1){for(auto&q:P){int a=(q.x-lo.x)/h+.5f,b=(q.y-lo.y)/h+.5f;for(int j=-r;j<=r;j++)for(int i=-r;i<=r;i++)if(a+i>=0&&b+j>=0&&a+i<nx&&b+j<ny){float&o=d[(size_t)(b+j)*nx+a+i];o=max?std::max(o,q.z):std::min(o,q.z);}}}
+  void morph(int r,bool max){for(int ax=0;ax<2;ax++){std::vector<float> I=d;pfor(ax?nx:ny,[&](size_t l){int n=ax?ny:nx;for(int k=0;k<n;k++){float o=max?-9:9;for(int e=-r;e<=r;e++){int j=std::clamp(k+e,0,n-1);float q=ax?I[(size_t)j*nx+l]:I[l*nx+j];o=max?std::max(o,q):std::min(o,q);}(ax?d[(size_t)k*nx+l]:d[l*nx+k])=o;}});}}
+  void glatt(int its){for(int t=0;t<its;t++){auto I=d;pfor(ny-2,[&](size_t yy){size_t y=yy+1;for(int x=1;x<nx-1;x++)d[y*nx+x]=.5f*I[y*nx+x]+.125f*(I[y*nx+x-1]+I[y*nx+x+1]+I[(y-1)*nx+x]+I[(y+1)*nx+x]);});}}};
+bool lies(const char*n,Stoff&s){char f[128];snprintf(f,128,"%s/%s.bin",getenv("BETTDIR")?getenv("BETTDIR"):"data/bettform",n);if(const char*e=getenv("BETTNEU"))if(strstr(e,n))return false;FILE*q=fopen(f,"rb");if(!q)return false;int h[2];float sp;bool ok=fread(h,4,2,q)==2&&fread(&sp,4,1,q)==1;if(ok){s.nx=h[0];s.ny=h[1];s.sp=sp;std::vector<float> a((size_t)h[0]*h[1]*3);ok=fread(a.data(),4,a.size(),q)==a.size();s.x.resize((size_t)h[0]*h[1]);for(size_t i=0;ok&&i<s.x.size();i++)s.x[i]=V(a[i*3],a[i*3+1],a[i*3+2]);}fclose(q);return ok;}
+void schreib(const char*n,const Stoff&s){const char*dir=getenv("BETTDIR")?getenv("BETTDIR"):"data/bettform";mkdir(dir,0755);char f[128];snprintf(f,128,"%s/%s.bin",dir,n);FILE*q=fopen(f,"wb");if(!q)return;int h[2]={s.nx,s.ny};fwrite(h,4,2,q);fwrite(&s.sp,4,1,q);for(auto&a:s.x){float b[3]={a.x,a.y,a.z};fwrite(b,4,3,q);}fclose(q);}
+double uhr(){return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();}
+// Faltenwurf zum Start: Wellen, deren Richtung langsam dreht
+float welle(f3 q,float lam,float sd,float an,float dreh){float a=an+dreh*(fbm(q*1.3f+sd,2)-.45f)*6,u=(q.x*cosf(a)+q.y*sinf(a))/lam+2.2f*fbm(q*2.6f+sd*3,3);return sinf(6.2831853f*u)*(.35f+1.3f*vnoise(q*3.7f+sd*7));}
+
+// ---- Decke ----
+constexpr float DSP=.006f,DW=2.60f,DL=1.76f;const int DNX=DW/DSP,DNY=DL/DSP; // i quer (−x nach +x), j vom Fußende zum Saum
+void deckeLegen(const Bed&B,Stoff&s){float PP[8]={.02f,.035f,.028f,.13f,2.5f,.84f,1.f,0};if(const char*e=getenv("DP"))sscanf(e,"%f,%f,%f,%f,%f,%f,%f,%f",PP,PP+1,PP+2,PP+3,PP+4,PP+5,PP+6,PP+7);const double t0=uhr();Feld2 U;U.init(-1.3f,-.5f,1.3f,1.4f,.006f,-.6f);U.punkte(B.body.p,true,1);
+  {Feld2 a=U,b=U;a.morph(11,true);a.morph(11,false);b.morph(16,true);b.morph(15,false);for(int y=0;y<U.ny;y++)for(int x=0;x<U.nx;x++){size_t k=(size_t)y*U.nx+x;float Y=U.lo.y+y*U.h;U.d[k]=std::max(U.d[k],mixf(a.d[k],b.d[k],std::max(sstep(.45f,.70f,Y),sstep(.20f,.02f,Y))));}Feld2 g=U;for(auto&q:g.d)q=std::max(q,-.05f);Feld2 o=g;g.glatt(24);for(size_t k=0;k<g.d.size();k++)U.d[k]=std::max(g.d[k],o.d[k]-.004f);}
+  // Start: liegt schon locker auf der Hülle. Die Stofflänge zu viel steckt in Falten, die vom Körper strahlenförmig zur Bettkante laufen und dort hängen
+  Feld2 H=U;for(auto&q:H.d)q=std::max(q,0.f);H.morph(6,true);H.glatt(60);const float an=.055f;
+  auto rand=[](f2 q){f2 c=simd_make_float2(.02f,.55f),d=q-c;float tx=.92f/std::max(fabsf(d.x),1e-4f),ty=.67f/std::max(fabsf(d.y),1e-4f);f2 r=c+d*std::min(tx,ty);return tx<ty?(d.x<0?r.y:4.f-r.y):2.f+r.x*(d.y<0?1.f:-1.f)+(d.y<0?0:7);}; // Laufmaß am Umriss, wo der Strahl aus der Mitte ihn trifft
+  auto ort=[&](int i,int j){float u=(i-(DNX-1)*.5f)*DSP*.90f+.005f,w=(j-(DNY-1))*DSP*PP[5];f3 q=V(u*cosf(an)-w*sinf(an),1.105f+u*sinf(an)+w*cosf(an),0);q.y+=(.050f*(2*vnoise(V(u*2.6f,3.3f,1))-1)+.016f*(2*vnoise(V(u*7.f,1.3f,2))-1))*sstep(-.45f,0,w);
+      f2 g=simd_make_float2(q.x,q.y);float L=rand(g)+.05f*(fbm(V(q.x*3,q.y*3,2),3)-.45f)*2,am=sstep(.10f,.62f,simd_length((g-simd_make_float2(.02f,.55f))*simd_make_float2(1.f,.75f)));
+      float R=simd_length((g-simd_make_float2(.02f,.55f))*simd_make_float2(1.f,.75f)),st=sstep(.25f,.75f,vnoise(V(L*3.3f,5,R*2.2f)));
+      q.z=H.at(std::clamp(q.x,-.9f,.9f),std::clamp(q.y,-.08f,1.3f))+.034f+am*(.005f+PP[2]*st)*sinf(6.2831853f*(L/PP[3]+1.9f*vnoise(V(L*2.7f,1,7+R*.8f))))+(PP[6]+.6f*(1-am*st))*.009f*welle(V(u,w,0),.080f,9,.9f,1.2f);
+      // Ecke auf der Türseite: über eine schräge Linie nach innen geschlagen
+      f2 m=simd_make_float2(.79f,1.10f),c=simd_make_float2(.927f,.375f);float d=simd_dot(simd_make_float2(q.x,q.y)-m,c);if(d>0){const float r=.016f;float b=3.14159f*r;f2 e=c*-d;if(d<b){float a=d/r;q.x+=e.x+c.x*r*sinf(a);q.y+=e.y+c.y*r*sinf(a);q.z+=r*(1-cosf(a));}else{q.x+=e.x-c.x*(d-b);q.y+=e.y-c.y*(d-b);q.z+=2*r;}}
+      return q;};
+  s.init(DNX,DNY,DSP,ort);s.dick=.0085f;s.bieg=PP[0];s.knick=PP[1];s.scher=.16f;s.reib=PP[4];s.selbstReib=.6f;s.damp=1.2f;
+  auto stoss=[&](f3&q,f3 alt,int){f3 n;float d=matratze(q,.006f+buckel(q.x,q.y),n);const float T=.0065f;if(d<T){q+=n*(T-d);haft(q,alt,n,T-d,s.reib);}
+    float h=U.at(q.x,q.y);if(q.z<h+T&&h>-.045f){const float e=.006f;f3 g=simd_normalize(V(U.at(q.x-e,q.y)-U.at(q.x+e,q.y),U.at(q.x,q.y-e)-U.at(q.x,q.y+e),2*e));float t=(h+T-q.z)*std::max(g.z,.25f);q+=g*t;haft(q,alt,g,t,s.reib);}
+    if(q.z<-.494f){q.z=-.494f;q.x=alt.x;q.y=alt.y;}};
+  // Er hat sich im Schlaf bewegt: Griffe ziehen den Stoff, daraus kommen die Spannfalten. Bild an/aus, Ort, Radius, Weg, Hub
+  struct Griff{int a,e;f2 o;float r;f2 weg;float hub;std::vector<std::pair<int,float>> P;std::vector<f3> x0;};auto g2=[](float a,float b){return simd_make_float2(a,b);};
+  std::vector<Griff> G{{50,85,g2(-.50f,.62f),.09f,g2(.07f,.03f),.05f},{65,100,g2(.50f,.80f),.10f,g2(-.04f,-.08f),.05f},{85,115,g2(.03f,.34f),.07f,g2(.01f,.06f),.02f}};
+  const int ENDE=170;for(int f=0;f<ENDE;f++){s.damp=f<30?4.f:f<125?3.f:6.f;for(auto&g:G){if(f==g.a){g.P.clear();g.x0.clear();for(size_t i=0;i<s.x.size();i++){float r=simd_length(simd_make_float2(s.x[i].x,s.x[i].y)-g.o);if(r<g.r&&s.x[i].z>-.05f){g.P.push_back({(int)i,sstep(g.r,g.r*.3f,r)});g.x0.push_back(s.x[i]);}}}}
+    auto stossG=[&](f3&q,f3 alt,int i){stoss(q,alt,i);};for(int k=0;k<2;k++){s.bild(7,stossG,1/120.f);for(auto&g:G)if(f>=g.a&&f<g.e){float t=(f+.5f*(k+1)-g.a)/(float)(g.e-g.a),w=sstep(0,1,t);for(size_t n=0;n<g.P.size();n++){auto[i,kr]=g.P[n];f3 z=g.x0[n]+V(g.weg.x*w,g.weg.y*w,g.hub*sinf(3.14159f*sqrtf(t)));f3 d=(z-s.x[i])*(.35f*kr);s.x[i]+=d;}}}
+    if(f%50==49)fprintf(stderr,"Decke %d  %.1f s\n",f+1,uhr()-t0);}
+  fprintf(stderr,"Decke gelegt: %zu Punkte, %.1f s\n",s.x.size(),uhr()-t0);}
+
+// ---- Laken: Spannbettlaken, Rand unter der Matratze. Der Körper hat es ein Stück mitgezogen; am Kopfende auf der Fensterseite ist die Ecke abgesprungen ----
+constexpr float LSP=.003f,LS=.186f;const int LNX=(2*(MX+LS))/LSP,LNY=(MY1-MY0+2*LS)/LSP;
+}
+// So weit ist das Laken an der abgesprungenen Ecke zurückgerutscht: >0 liegt frei (m)
+float lakenEcke(float x,float y){float a=(x+MX)/.36f,b=(MY1-y)/.40f;a=std::max(a,0.f);b=std::max(b,0.f);float r=powf(powf(a,.72f)+powf(b,.72f),1/.72f);return (1-r)*.24f+.010f*(2*vnoise(V(x*17,y*17,2))-1);}
+namespace{
+f3 wickel(float u,float w){float ox=std::max(fabsf(u)-MX+EC,0.f),cy=(MY0+MY1)*.5f,hy=(MY1-MY0)*.5f,oy=std::max(fabsf(w-cy)-hy+EC,0.f),sx=u>0?1:-1,sy=w>cy?1:-1; // Weg über die Kante: Ebene, Viertelkreis, senkrecht
+  float r=std::max(ox,oy);f2 n=r>1e-6f?simd_normalize(simd_make_float2(ox,oy)):simd_make_float2(1,0);float e=r-EC+MR,b=1.5708f*MR,h=0,z=0;if(e<0)h=e;else if(e<b){h=MR*sinf(e/MR);z=-MR*(1-cosf(e/MR));}else{h=MR;z=-MR-(e-b);}h+=EC-MR;f3 q=V(u,w,z);if(ox>0||oy>0){float cx=MX-EC;q.x=ox>0?sx*(cx+n.x*h):u;q.y=oy>0?cy+sy*(hy-EC+n.y*h):w;}return q;}
+// Knitter im Laken (m): laufen quer von dem weg, was darauf drückt, verzweigen sich und verlieren sich. Höchstens 8 mm hoch: gesimuliert wurden daraus Rollen, die neben der Haut wie Finger aussahen
+float grat(float n,float sch){float r=1-fabsf(2*n-1);return powf(std::max(r,0.f),sch);}
+float knitter(f2 q){f2 w=q+simd_make_float2(vnoise(V(q.x*5,q.y*5,1))-.5f,vnoise(V(q.x*5,q.y*5,7))-.5f)*.055f+simd_make_float2(vnoise(V(q.x*16,q.y*16,3))-.5f,vnoise(V(q.x*16,q.y*16,9))-.5f)*.014f;float h=0;
+  auto linie=[&](float ax,float ay,float bx,float by,float lam,float weit,float amp,float sd){f2 a=simd_make_float2(ax,ay),e=simd_make_float2(bx,by)-a,r=w-a;float L=simd_length(e),t0=simd_dot(r,e)/(L*L),t=sat(t0);f2 d=r-e*t;float D=simd_length(d);if(D>weit*2.6f)return;f2 m=simd_normalize(simd_make_float2(-e.y,e.x));float se=simd_dot(d,m)>0?1:-1,an=t0<=0||t0>=1?acosf(std::clamp(simd_dot(d/std::max(D,1e-5f),m)*se,-1.f,1.f))*(t0<=0?-1:1):0;float S=(t*L+an*(.05f+.5f*D))/lam;
+    float n=vnoise(V(S,D*2.6f,sd+se*3)),n2=vnoise(V(S*2.1f,D*5.f,sd+se*3+20));float g=sstep(.30f,.62f,vnoise(V(S*.55f,D*3.2f,sd+40)));h+=amp*expf(-D*D/(weit*weit))*sstep(.0f,.045f,D)*(g*grat(n,2.4f)+.45f*(1-.5f*g)*sstep(.05f,.18f,D)*grat(n2,2.2f));};
+  linie(-.18f,1.50f,-.37f,1.34f,.062f,.25f,.0075f,1);linie(-.37f,1.34f,-.64f,1.21f,.055f,.20f,.0065f,2);linie(-.16f,1.36f,-.16f,.90f,.060f,.24f,.0065f,3);linie(.20f,1.38f,.18f,.92f,.065f,.26f,.0070f,4);linie(.26f,1.47f,.52f,1.45f,.058f,.22f,.0070f,5);linie(.53f,1.47f,.63f,1.72f,.055f,.20f,.0065f,6);linie(-.30f,1.56f,-.28f,2.05f,.070f,.22f,.0065f,7);linie(.47f,1.54f,.45f,2.04f,.070f,.20f,.0060f,8);
+  linie(-.90f,1.62f,-.52f,2.05f,.034f,.17f,.0080f,9); // vom abgesprungenen Rand her gerafft
+  h+=.0030f*grat(vnoise(V((w.x*.8f+w.y*.6f)*10,(w.y*.8f-w.x*.6f)*3.2f,11)),2.f)*sstep(.35f,.7f,vnoise(V(q.x*2.6f,q.y*2.6f,12)));h+=.0014f*vnoise(V(w.x*26,w.y*26,14));h*=1.55f;return .0078f*tanhf(h/.0078f);}
+f3 huelle(float u,float w,f3&n){f3 q=wickel(u,w);float d=matratze(q,0,n);return q-n*d;}
+void lakenLegen(const Bed&B,Stoff&s){Feld2 bot;bot.init(-1.1f,-.3f,1.1f,2.2f,.005f,1);bot.punkte(B.body.p,false,1);s.nx=LNX;s.ny=LNY;s.sp=LSP;s.x.resize((size_t)LNX*LNY);
+  pfor(LNY,[&](size_t j){for(int i=0;i<LNX;i++){float u=(i-(LNX-1)*.5f)*LSP,w=(MY0+MY1)*.5f+((int)j-(LNY-1)*.5f)*LSP;u+=.0012f*(h31(i,(int)j,5)-.5f);w+=.0012f*(h31(i,(int)j,6)-.5f); // kein exaktes Raster: sonst trifft eine Reihe genau die Zellgrenze der Nachbarsuche in goo.cpp und die Körner finden keinen Weg
+    f3 n,q=huelle(u,w,n);const float k=knitter(simd_make_float2(q.x,q.y)),se=sstep(-.012f,-.075f,q.z); // oben Knitter, an der Seite senkrechte Zugfalten
+      float s0=fabsf(n.x)>fabsf(n.y)?q.y:q.x,zf=(q.y>.95f?1.f:.15f)*.0045f*grat(vnoise(V(s0*13,q.z*2.2f,n.x>0?21:23)),2.f)+.002f*vnoise(V(s0*31,q.z*5,25));float ho=mixf(k,zf,se)+buckel(q.x,q.y)*.18f*(1-se)+.0010f;q+=n*(.0078f*tanhf(ho/.0078f)); // nirgends mehr als 8 mm über der Matratze
+     
+      if(q.z>-.04f){const float m=B.mat(q.x,q.y);q.z+=m;const float bo=bot.at(q.x,q.y);if(bo<.5f)q.z=std::min(q.z,std::max(bo-.0025f,m+.0008f));}s.x[j*LNX+i]=q;}});}
+// ---- Kissen: Füllung als Hügel mit Mulde, darüber ein zu großer Bezug (ein Schlauch, unten Naht, am Türende zu, am Fensterende offen) ----
+constexpr float KSP=.006f,KW=.505f,KL=.775f;const int KNX=2*KW/KSP,KNY=KL/KSP;constexpr float KOX=.082f,KOY=1.812f,KA=-.115f; // i um den Schlauch (erst Unterseite), j vom offenen zum genähten Ende
+void kissenLegen(const Bed&B,Stoff&s){const double t0=uhr();const Body&K=B.body;const float c=cosf(KA),n=sinf(KA);auto welt=[&](float a,float b){return simd_make_float2(KOX+a*c-b*n,KOY+a*n+b*c);};
+  Feld2 kopf;kopf.init(-.45f,1.40f,.60f,2.15f,.005f,1);{std::vector<f3> P;for(size_t i=0;i<K.p.size();i++)if(K.rest[i].z>1.36f)P.push_back(K.p[i]+K.n[i]*.007f);kopf.punkte(P,false,1);} // Kopf mit 7 mm Maske
+  Feld2 F;F.init(-.45f,1.40f,.60f,2.15f,.005f,0);std::vector<f3> kp;for(int y=0;y<kopf.ny;y+=2)for(int x=0;x<kopf.nx;x+=2){float z=kopf.d[(size_t)y*kopf.nx+x];if(z<.9f)kp.push_back(V(kopf.lo.x+x*.005f,kopf.lo.y+y*.005f,z));}
+  pfor(F.ny,[&](size_t y){for(int x=0;x<F.nx;x++){float X=F.lo.x+x*F.h,Y=F.lo.y+y*F.h,dx=X-KOX,dy=Y-KOY,a=dx*c+dy*n,b=-dx*n+dy*c;float e=powf(powf(fabsf((a-.026f)/.345f),2.7f)+powf(fabsf((b-.004f)/.236f),2.7f),1/2.7f);e*=1+.20f*(vnoise(V(X*5.5f+3,Y*5.5f,8))-.5f)+.10f*(vnoise(V(X*14,Y*14,2))-.5f);float h=e<1?.116f*powf(1-powf(e,1.9f),.85f):0;h*=.88f+.24f*fbm(V(X*9,Y*9,3),3);h*=1-.90f*sstep(.30f,.12f,hypotf((a+.25f)*.8f,b+.22f)); // Ecke am Hals ist schlaff, kein Wulst neben der Haut
+      
+      for(auto&q:kp){float r=hypotf(q.x-X,q.y-Y);if(r<.22f)h=std::min(h,q.z-.012f+.55f*r*r/(r+.035f)+.10f*r);}F.d[y*F.nx+x]=std::max(h,0.f);}});F.glatt(5);
+  auto oben=[&](int i){return i>=KNX/2;};auto ab=[&](int i,int j){float u=(i+.5f)*KSP;float b=oben(i)?u-KW-KW*.5f:KW*.5f-u;return simd_make_float2(j*KSP-KL*.5f,b);};
+  s.init(KNX,KNY,KSP,[&](int i,int j){f2 q=ab(i,j);const float eng=.94f;f2 w=welt(q.x*.985f+.004f,q.y*eng);if(!oben(i))return V(w.x,w.y,.006f);float f=F.at(w.x,w.y),z=.012f+f;f2 r=w-simd_make_float2(K.joint[J_HEAD].x+.02f,1.70f);float R=simd_length(r),an=atan2f(r.y,r.x);z+=.012f*sstep(.08f,.13f,R)*sstep(.40f,.20f,R)*grat(vnoise(V(an*5.6f+9,R*4,2)),1.5f)+.004f*welle(V(w.x,w.y,0),.07f,3,.4f,1);float k=kopf.at(w.x,w.y);if(k<.5f)z=std::min(z,k-.004f);return V(w.x,w.y,z);});
+  for(int j=0;j<KNY;j++)s.naht.push_back({j*KNX,j*KNX+KNX-1});for(int i=0;i<KNX/2;i++)s.naht.push_back({(KNY-1)*KNX+i,(KNY-1)*KNX+KNX-1-i});
+  s.dick=.004f;s.bieg=.075f;s.knick=.065f;s.scher=.2f;s.reib=.8f;s.selbstReib=.3f;
+  auto stoss=[&](f3&q,f3 alt,int i){const bool o=oben(i%KNX);const int ii=i%KNX,jj=i/KNX;const float ra=std::min({(float)abs(ii-KNX/2),(float)std::min(ii,KNX-1-ii),(float)(KNY-1-jj)})*KSP;const float bo=.0045f+std::max(0.f,buckel(q.x,q.y))*.4f+(o?.0055f*sstep(0,.018f,ra):0);if(q.z<bo){float t=bo-q.z;q.z=bo;haft(q,alt,V(0,0,1),t,1.2f);}
+    float f=F.at(q.x,q.y);if(f>.004f){if(o){float t=f+.006f-q.z;if(t>0){const float e=.005f;f3 g=simd_normalize(V(F.at(q.x-e,q.y)-F.at(q.x+e,q.y),F.at(q.x,q.y-e)-F.at(q.x,q.y+e),2*e));t*=std::max(g.z,.2f);q+=g*std::min(t,.004f);haft(q,alt,g,t,s.reib);}}else if(q.z>bo+.002f&&q.z<f*.5f)q.z=mixf(q.z,bo+.002f,.2f);}
+    float k=kopf.at(q.x,q.y);if(k<.5f&&q.z>k-.0015f){float t=q.z-k+.0015f;if(t<.05f){q.z=k-.0015f;haft(q,alt,V(0,0,-1),t,.6f);}}
+    else{float d=K.d(q);if(d<.010f){f3 g=K.g(q);q+=g*(.010f-d);}}};
+  for(int f=0;f<130;f++){s.damp=f<90?3.f:8.f;s.bild(12,stoss);}fprintf(stderr,"Kissen gelegt: %zu Punkte, %.1f s\n",s.x.size(),uhr()-t0);}
+// Dicker Stoff liegt in Kehlen nicht an: hohle Stellen füllen sich, Grate bleiben. Danach eine Spur glätten
+void fuelle(Stoff&s,int hohl,int glatt){const int nx=s.nx,ny=s.ny;std::vector<f3> q(s.x.size());for(int t=0;t<hohl+glatt;t++){pfor(ny,[&](size_t yy){int y=yy;for(int x=0;x<nx;x++){auto P=[&](int a,int b){return s.x[(size_t)std::clamp(b,0,ny-1)*nx+std::clamp(a,0,nx-1)];};f3 p=P(x,y);if(x==0||y==0||x==nx-1||y==ny-1){q[(size_t)y*nx+x]=p;continue;}f3 l=(P(x-1,y)+P(x+1,y)+P(x,y-1)+P(x,y+1))*.25f-p;if(t>=hohl){q[(size_t)y*nx+x]=p+l*.4f;continue;}
+      f3 n=simd_normalize(simd_cross(P(x+1,y)-P(x-1,y),P(x,y+1)-P(x,y-1))+V(0,0,1e-9f)),a;matratze(p,0,a);if(simd_dot(n,a)<0)n=-n;q[(size_t)y*nx+x]=p+n*(std::max(0.f,simd_dot(l,n))*.55f);}});std::swap(q,s.x);}}
+// Doppelt so feines Raster, kubisch
+void fein(Stoff&s){Stoff o;o.nx=s.nx*2-1;o.ny=s.ny*2-1;o.sp=s.sp*.5f;o.x.resize((size_t)o.nx*o.ny);auto P=[&](int x,int y){return s.x[(size_t)std::clamp(y,0,s.ny-1)*s.nx+std::clamp(x,0,s.nx-1)];};auto k=[](f3 a,f3 b,f3 c,f3 d){return (b+c)*.5625f-(a+d)*.0625f;};
+  pfor(o.ny,[&](size_t yy){int y=yy,b=y/2;for(int x=0;x<o.nx;x++){int a=x/2;f3 q;if(!(x&1)&&!(y&1))q=P(a,b);else if(!(y&1))q=k(P(a-1,b),P(a,b),P(a+1,b),P(a+2,b));else if(!(x&1))q=k(P(a,b-1),P(a,b),P(a,b+1),P(a,b+2));else{f3 e[4];for(int i=0;i<4;i++)e[i]=k(P(a-1,b-1+i),P(a,b-1+i),P(a+1,b-1+i),P(a+2,b-1+i));q=k(e[0],e[1],e[2],e[3]);}o.x[(size_t)y*o.nx+x]=q;}});s=std::move(o);}
+Cloth netz(const Stoff&s,const std::function<bool(size_t)>&weg=nullptr){Cloth c;c.nx=c.ny=0;c.x=s.x;for(int j=0;j+1<s.ny;j++)for(int i=0;i+1<s.nx;i++){uint32_t a=j*s.nx+i,b=a+1,e=a+s.nx,f=e+1;if(weg&&(weg(a)||weg(b)||weg(e)||weg(f)))continue;if((i+j)&1)c.i.insert(c.i.end(),{a,b,f,a,f,e});else c.i.insert(c.i.end(),{a,b,e,b,f,e});}return c;}
+}
+f3 bettHuelle(float u,float w,f3&n){return huelle(u,w,n);} // Matratze ohne Laken: Laufmaß quer und längs, über die Kante hinweg
+// Laken mit Gummizug an der abgesprungenen Ecke: gerüschter Rand, darunter liegt die Matratze frei
+static void lakenRand(Cloth&c){std::vector<f3> R;for(int k=0;k<=900;k++){const float t=k/900.f;f2 a=simd_make_float2(-MX-LS,mixf(1.30f,MY1+LS,t)),b=simd_make_float2(mixf(-MX-LS,-.20f,t),MY1+LS);(void)a;(void)b;
+    // Strahl aus dem Bettinneren zur Ecke: wo er auf freie Matratze trifft
+    const float an=mixf(3.30f,1.42f,t);f2 o=simd_make_float2(-.42f,1.58f),d=simd_make_float2(cosf(an),sinf(an));float r=-1;for(float l=.05f;l<.95f;l+=.002f){f2 q=o+d*l;if(q.x<-MX-LS||q.y>MY1+LS)break;f3 w=wickel(q.x,q.y);if(lakenEcke(w.x,w.y)>0){r=l;break;}}
+    if(r<0){if(R.size()>40)break;R.clear();continue;}f3 n;f2 q=o+d*(r-.002f);f3 p=huelle(q.x,q.y,n);const float L=t*2.6f,ru=.5f+.5f*sinf(6.2831853f*(L*38+1.7f*vnoise(V(L*14,1,1))));p+=n*(.0045f+.0065f*ru*(.4f+vnoise(V(L*9,2,3))));R.push_back(p);}
+  const int S=9;uint32_t b=c.x.size();if(R.size()<8)return;for(size_t i=0;i<R.size();i++){f3 t=simd_normalize(R[std::min(i+1,R.size()-1)]-R[i?i-1:0]),n;matratze(R[i],0,n);f3 m=simd_normalize(simd_cross(t,n)),h=simd_cross(m,t);const float rr=.0050f+.0022f*vnoise(V(i*.21f,3,3));for(int s=0;s<S;s++){float a=6.2831853f*s/S;c.x.push_back(R[i]+m*(cosf(a)*rr*1.5f)+h*(sinf(a)*rr));}}
+  for(size_t i=0;i+1<R.size();i++)for(int s=0;s<S;s++){uint32_t a=b+i*S+s,e=b+i*S+(s+1)%S;c.i.insert(c.i.end(),{a,e,e+(uint32_t)S,a,e+(uint32_t)S,a+(uint32_t)S});}}
+// Decke mit Ober- und Unterseite: Körper 6 mm dick, ringsum ein 2 cm dicker, abgesteppter Saum
+static std::vector<uint32_t> DMAT;static std::vector<std::array<f3,3>> STICH; // Material je Punkt, Steppstiche (Anfang, Ende, Normale)
+static void deckeKoerper(const Stoff&s,Cloth&c){const int nx=s.nx,ny=s.ny;const size_t N=s.x.size();std::vector<f3> n(N);pfor(ny,[&](size_t y){for(int x=0;x<nx;x++){auto P=[&](int a,int b){return s.x[(size_t)std::clamp(b,0,ny-1)*nx+std::clamp(a,0,nx-1)];};n[y*nx+x]=simd_normalize(simd_cross(P(x+2,y)-P(x-2,y),P(x,(int)y+2)-P(x,(int)y-2))+V(0,0,1e-9f));}});
+  const float SB=.045f,SR=.0092f;auto rand=[&](int x,int y){return std::min({x,nx-1-x,y,ny-1-y})*s.sp;};auto dick=[&](int x,int y){float d=rand(x,y),l=(std::min(x,nx-1-x)<std::min(y,ny-1-y)?y:x)*s.sp;if(d<SB){float e=(d-SB*.5f)/(SB*.5f);return .0011f*sat(d/.006f)+(SR+.0050f*(vnoise(V(l*13,d*30,5))-.5f)+.0004f*sinf(l*6.2831853f/.017f+9*vnoise(V(l*9,2,1)))*sstep(.3f*SB,.95f*SB,d))*powf(std::max(0.f,1-e*e),.55f);}return .0011f+(.0032f+.0010f*sinf(l*6.2831853f/.021f+3*vnoise(V(l*20,1,1)))*sstep(SB+.03f,SB,d))*sstep(SB,SB+.012f,d);};
+  c.x.clear();c.i.clear();c.nx=c.ny=0;c.x.resize(N);DMAT.assign(N,0);std::vector<uint32_t> u(N);std::vector<uint8_t> zeig(N,0);for(size_t k=0;k<N;k++){int x=k%nx,y=k/nx;f3 a;matratze(s.x[k],0,a);float t=dick(x,y);const float au=std::clamp(simd_dot(n[k],a)*2.f,-1.f,1.f);t*=1-.38f*sat(-au);f3 m=s.x[k]+n[k]*(au*std::max(0.f,t-.003f));c.x[k]=m+n[k]*t;zeig[k]=rand(x,y)<SB+.03f||au<.5f;if(rand(x,y)<=0)u[k]=k;else if(zeig[k]){u[k]=c.x.size();c.x.push_back(m-n[k]*t);DMAT.push_back(rand(x,y)>SB*.75f);}else u[k]=~0u;}
+  for(int y=0;y+1<ny;y++)for(int x=0;x+1<nx;x++){uint32_t a=y*nx+x,b=a+1,e=a+nx,f=e+1;bool k=(x+y)&1;if(k)c.i.insert(c.i.end(),{a,b,f,a,f,e});else c.i.insert(c.i.end(),{a,b,e,b,f,e});if(u[a]!=~0u&&u[b]!=~0u&&u[e]!=~0u&&u[f]!=~0u){a=u[a];b=u[b];e=u[e];f=u[f];if(k)c.i.insert(c.i.end(),{a,f,b,a,e,f});else c.i.insert(c.i.end(),{a,e,b,b,e,f});}}
+  // Naht: Stiche von 5 mm, 8 mm Teilung, auf beiden Seiten
+  STICH.clear();const int q=(int)(SB/s.sp+.5f);auto naht=[&](int x0,int y0,int dx,int dy,int L){for(float l=0;l+.005f<L*s.sp;l+=.008f+.0012f*h31((int)(l*900),x0,y0)){auto hol=[&](float w,bool un){float g=w/s.sp;int i=std::min((int)g,L-1);g-=i;size_t a=(size_t)(y0+dy*i)*nx+x0+dx*i,b=(size_t)(y0+dy*(i+1))*nx+x0+dx*(i+1);if(un){a=u[a];b=u[b];}return c.x[a]*(1-g)+c.x[b]*g;};int im=std::min((int)(l/s.sp),L);f3 nn=n[(size_t)(y0+dy*im)*nx+x0+dx*im];for(int un=0;un<2;un++){f3 w=nn*(un?-1.f:1.f);STICH.push_back({hol(l,un)+w*.0004f,hol(l+.0052f,un)+w*.0004f,w});}}};
+  naht(q,q,1,0,nx-1-2*q);naht(q,ny-1-q,1,0,nx-1-2*q);naht(q,q,0,1,ny-1-2*q);naht(nx-1-q,q,0,1,ny-1-2*q);}
+int neuMat(f3,float,float,float,f3,float);
+void deckeNetz(Mesh&m,const Bed&B){std::vector<f3> n;normals(B.blanket.x,B.blanket.i,n);const uint32_t b=m.v.size();const bool neu=DMAT.size()==B.blanket.x.size();const uint32_t IN=neu?neuMat(V(.185f,.178f,.165f),.95f,.02f,25,V(1,1,1),0):M_BLANKET,GA=neu?neuMat(V(.23f,.22f,.20f),.8f,.03f,0,V(1,1,1),0):0;
+  for(size_t i=0;i<n.size();i++)m.v.push_back(mkv(B.blanket.x[i],n[i],f2{0,0},neu&&DMAT[i]?IN:M_BLANKET));for(auto i:B.blanket.i)m.i.push_back(b+i);if(!neu)return;
+  for(auto&s:STICH){f3 d=s[1]-s[0];float L=simd_length(d);if(L<.002f)continue;d/=L;f3 q=simd_normalize(simd_cross(d,s[2])),h=simd_cross(q,d);const float r=.00055f;uint32_t v=m.v.size();for(int k=0;k<4;k++){float t=k/3.f,w=k==0||k==3?.45f:1.f,z=k==0||k==3?-.0004f:.0002f;for(int e=0;e<5;e++){float a=6.2831853f*e/5;f3 o=q*cosf(a)+h*sinf(a);m.v.push_back(mkv(s[0]+d*(L*t)+h*z+o*(r*w),o,f2{0,0},GA));}}for(int k=0;k<3;k++)for(int e=0;e<5;e++){uint32_t a=v+k*5+e,g=v+k*5+(e+1)%5;m.i.insert(m.i.end(),{a,g,g+5,a,g+5,a+5});}}}
+void bettForm(Bed&B,bool eigeneLage){if(eigeneLage||getenv("OHNEBETT"))return; // OHNEBETT=1: alter Stoff, nur für den Zeitvergleich
+  const double t0=uhr();
+  Stoff l;lakenLegen(B,l);{const int N=l.nx;B.sheet=netz(l,[&](size_t k){float u=((int)(k%N)-(N-1)*.5f)*l.sp,w=(MY0+MY1)*.5f+((int)(k/N)-(l.ny-1)*.5f)*l.sp;f3 r=wickel(u,w);return lakenEcke(r.x,r.y)>0||(r.x>-.86f&&r.x<.60f&&r.y>-.05f&&r.y<.76f);});lakenRand(B.sheet);}
+  Stoff k;if(!lies("kissen",k)){kissenLegen(B,k);schreib("kissen",k);}fuelle(k,2,1);fein(k);{ // Zugfalten strahlenförmig vom Kopf weg, 2–5 mm, nur Oberseite
+    const std::vector<f3> q=k.x;const float hx=B.body.joint[J_HEAD].x+.02f,hy=1.70f;auto P=[&](int a,int b){return q[(size_t)std::clamp(b,0,k.ny-1)*k.nx+std::clamp(a,0,k.nx-1)];};pfor(k.ny,[&](size_t j){for(int i=k.nx/2+4;i<k.nx-4;i++){f3 p=q[j*k.nx+i];float dx=p.x-hx,dy=p.y-hy,R=hypotf(dx,dy),an=atan2f(dy,dx);an+=.35f*(vnoise(V(p.x*7,p.y*7,4))-.5f);const float w=sstep(.115f,.17f,R)*sstep(.42f,.24f,R)*sstep(0,.03f,j*k.sp)*sstep(.02f,.06f,(k.ny-1-j)*k.sp);if(w<=0)continue;
+      float g=grat(vnoise(V(an*4.3f+9,R*3.1f,2)),1.6f)*(.35f+.9f*vnoise(V(an*2.1f,R*8,6)))+.5f*grat(vnoise(V(an*9.7f+3,R*5.5f,7)),1.6f)*vnoise(V(p.x*11,p.y*11,9));f3 n=simd_normalize(simd_cross(P(i+1,j)-P(i-1,j),P(i,(int)j+1)-P(i,(int)j-1))+V(0,0,1e-9f));if(n.z<0)n=-n;k.x[j*k.nx+i]+=n*(.0062f*w*g);}});}
+  { // Saum am offenen Ende: 3 cm umgenäht, mit Rille
+    const std::vector<f3> q=k.x;auto P=[&](int a,int b){return q[(size_t)std::clamp(b,0,k.ny-1)*k.nx+std::clamp(a,0,k.nx-1)];};pfor(k.ny,[&](size_t j){for(int i=0;i<k.nx;i++){float l=j*k.sp;if(l>.05f)continue;f3 n=simd_normalize(simd_cross(P(i+1,j)-P(i-1,j),P(i,(int)j+1)-P(i,(int)j-1))+V(0,0,1e-9f));if(i>k.nx/2&&n.z<0)n=-n;else if(i<=k.nx/2&&n.z>0)n=-n;k.x[j*k.nx+i]+=n*(l<.030f?.0011f*sstep(0,.004f,l)+.0006f*sinf(i*k.sp*6.2831853f/.011f)*sstep(.012f,.028f,l):-.0008f*sstep(.040f,.031f,l));}});}B.pillow=netz(k);
+  Stoff d;if(!lies("decke",d)){deckeLegen(B,d);schreib("decke",d);}
+  {int a=14,b=1;if(const char*e=getenv("FU"))sscanf(e,"%d,%d",&a,&b);fuelle(d,a,b);}fein(d);deckeKoerper(d,B.blanket);
+  if(getenv("DBG")){float mx=0;f3 wo;for(auto&q:B.sheet.x)if(q.x>-.88f&&q.x<-.13f&&q.y>1.15f&&q.y<1.65f){float h=q.z-B.mat(q.x,q.y);if(h>mx){mx=h;wo=q;}}fprintf(stderr,"Laken neben der Schulter: höchstens %.1f mm bei %.2f %.2f\n",mx*1e3f,wo.x,wo.y);}
+  if(getenv("DBG")){auto ab=[&](const char*n,const std::vector<f3>&x){float mi=9;f3 wo=x[0];size_t z=0;for(auto&q:x){if(fabsf(q.x)>.98f||q.z<-.05f)continue;float d=B.body.d(q);if(d<mi){mi=d;wo=q;}z+=d<-.001f;}fprintf(stderr,"%s: kleinster Abstand zum Körper %.1f mm bei %.2f %.2f %.2f, %zu Punkte mehr als 1 mm im Körper\n",n,mi*1e3f,wo.x,wo.y,wo.z,z);};ab("Laken",B.sheet.x);ab("Kissen",B.pillow.x);ab("Decke",B.blanket.x);
+    float hm=0;f3 hw;for(size_t i=0;i<l.x.size();i++){f3 q=l.x[i];if(q.x<-.88f||q.x>-.13f||q.y<1.15f||q.y>1.65f)continue;f3 n;f2 uw=simd_make_float2(((int)(i%l.nx)-(l.nx-1)*.5f)*l.sp,(MY0+MY1)*.5f+((int)(i/l.nx)-(l.ny-1)*.5f)*l.sp);float h=simd_dot(q-huelle(uw.x,uw.y,n),n);if(h>hm){hm=h;hw=q;}}fprintf(stderr,"Laken über der Matratze neben der Schulter: höchstens %.1f mm bei %.2f %.2f\n",hm*1e3f,hw.x,hw.y);}
+  fprintf(stderr,"Bettform: %.2f s, Laken %.0fk, Decke %.0fk Dreiecke\n",uhr()-t0,B.sheet.i.size()/3e3,B.blanket.i.size()/3e3);}

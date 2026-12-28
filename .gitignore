@@ -1,0 +1,42 @@
+# macOS, Python
+.DS_Store
+__pycache__/
+.venv/
+
+# Song und Vorlagen: gehören nicht in ein Repository, das vielleicht öffentlich wird
+/*.wav
+/*.mp3
+/*.jpg
+
+# Filmmaterial (Mixkit, Pexels, archive.org): Weitergabe der Rohdateien ist nicht erlaubt oder nicht nötig, Quellen in host2/archiv/
+host2/archiv/**/*.mp4
+host2/data/clips/
+host2/data/spiegel/klo_*.png
+host2/data/*/mann.raw
+host2/data/maske/vorlage.jpg
+host2/data/maske/muster.rgb
+
+# große Rechendaten: entstehen aus host2/tools/*.py oder beim ersten Start
+host2/data/test/
+host2/data/masse.bin
+host2/data/bett.bin
+host2/data/*/bett.bin
+host2/data/**/koerper.bin
+host2/data/**/bewegung.bin
+host2/data/**/menge.bin
+host2/data/**/hose.bin
+host2/data/**/stoff.bin
+host2/data/**/kissen.bin
+
+# Ergebnisse, alte Fassungen, gebaute Programme
+host2/out/
+host2/alt/
+host2/obj/
+host2/host2
+host2/schneiden
+host2/augen
+host2/clipbogen
+host2/vfx
+host2/look/look
+host2/innen/innen
+*.neu
