@@ -17,7 +17,8 @@
 ## Offen
 1. **Ein starkes Bild für das Zusammenspiel der beiden Pulver fehlt.** Gewünscht: nie gesehen, extrem aufwendig wirkend, realistisch, „WTF, wie haben die das gemacht“. Der erste Versuch (zwei küssende Figuren aus Pulver) kam als „todes cringe“ zurück. Ein Gegenvorschlag wurde genannt, aber nicht beantwortet: Der Bass schlägt dem echten Mann Staub aus dem Körper, eine Seite weiß, eine schwarz, im Drop bleibt der Staub in der Luft stehen und läuft rückwärts in ihn zurück.
 2. Fassung 19 rechnen, bewegt ansehen, Blitze messen. Die Prüfung steht vor allem für die Euphorie (heller Lampenfleck) und die neuen Pulverclips aus.
-3. Bekannte Schwächen: In der Kauerszene ist der Rand der Maske zu erkennen, die helle Schliere am Abfluss wirkt wie ein Band.
+3. **Größtes Risiko:** Echt gefilmt ist der Mann nur in der Euphorie (53, 54) und hinter dem Duschvorhang (58). In allen anderen Zimmerszenen ist er weiter die 3D-Figur, nur besser versteckt, zum Beispiel der Nacken in der Dusche (57) und der Oberkörper im Drop. Genau das kam schon mehrfach zurück. Mehr echtes Filmmaterial ist wahrscheinlich der bessere Weg als weitere Arbeit an der Figur.
+4. Bekannte Schwächen: In der Kauerszene ist der Rand der Maske zu erkennen, die helle Schliere am Abfluss wirkt wie ein Band.
 
 ## Was der Auftraggeber will
 - Kunstprojekt eines Londoner UK-Underground-Labels: rough, echt, ernst. Schwarzweiß, viel Filmkorn, Melancholie, Theatralik. Darf nicht nach KI oder 3D aussehen.
