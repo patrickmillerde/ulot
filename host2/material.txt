@@ -334,5 +334,10 @@
 28707616	host2/data/sitz/bett.bin
 582601530	host2/data/sitz/bewegung.bin
 58638620	host2/data/sitz/koerper.bin
+20	host2/data/spiegel/bewegung.bin
 378839	host2/data/spiegel/klo_kabinen.png
 295281	host2/data/spiegel/klo_tuer.png
+19	host2/data/spiegel/koerper.bin
+52806390	host2/data/test/bewegung.bin
+58638620	host2/data/test/koerper.bin
+635492	host2/data/test/lider.bin
